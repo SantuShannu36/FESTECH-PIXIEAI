@@ -1,0 +1,127 @@
+1
+00:00:00,250 --> 00:00:03,909
+Meet Pixie AI — introduced by Snap Shift, and built by Team
+
+2
+00:00:03,909 --> 00:00:07,630
+Pixel Forge. It is an all-in-one intelligent data extraction
+
+3
+00:00:07,630 --> 00:00:09,800
+and multi-format conversion studio.
+
+4
+00:00:10,150 --> 00:00:14,038
+Stop manually retyping messy photos, class rosters, vendor
+
+5
+00:00:14,038 --> 00:00:18,194
+invoices, or PDFs. Drop multiple files, snap a phone photo, or
+
+6
+00:00:18,194 --> 00:00:22,349
+paste raw text — Pixie AI compresses images on your device for
+
+7
+00:00:22,349 --> 00:00:23,690
+fast mobile uploads.
+
+8
+00:00:24,040 --> 00:00:27,820
+Under the hood, a dual extraction engine powers every upload.
+
+9
+00:00:27,820 --> 00:00:31,414
+With a Gemini API key, it runs fast vision extraction with
+
+10
+00:00:31,414 --> 00:00:35,132
+smart caching. Without a key, it automatically falls back to
+
+11
+00:00:35,132 --> 00:00:38,974
+local Sharp image cleanup and Tesseract OCR, so it never stops
+
+12
+00:00:38,974 --> 00:00:39,470
+working.
+
+13
+00:00:39,820 --> 00:00:43,546
+Once extracted, you get an interactive table where every cell
+
+14
+00:00:43,546 --> 00:00:47,333
+is live and editable. Missing fields are flagged automatically
+
+15
+00:00:47,333 --> 00:00:51,120
+— click AI Auto-Clean, or chat with the AI Brain to sort rows,
+
+16
+00:00:51,120 --> 00:00:53,380
+add columns, and enrich your dataset.
+
+17
+00:00:53,730 --> 00:00:58,187
+Next, convert your clean data into nine ready-to-share formats
+
+18
+00:00:58,187 --> 00:01:02,356
+— including Excel with live formulas and pivot breakdowns,
+
+19
+00:01:02,356 --> 00:01:06,669
+Word reports, chart-ready PowerPoint decks, PDFs, CSV, JSON,
+
+20
+00:01:06,669 --> 00:01:10,910
+SQL, Markdown, HTML, or everything bundled in one ZIP file.
+
+21
+00:01:11,260 --> 00:01:15,706
+Pixie AI also includes a real Python AI Studio. Using VADER
+
+22
+00:01:15,706 --> 00:01:20,379
+Sentiment, scikit-learn TF-IDF, NumPy, Matplotlib, and Pillow,
+
+23
+00:01:20,379 --> 00:01:25,052
+it analyzes sentiment and keywords and renders high-resolution
+
+24
+00:01:25,052 --> 00:01:27,840
+1600 by 1000 PNG infographic posters.
+
+25
+00:01:28,190 --> 00:01:32,152
+Everything is wrapped in a spatial Liquid Glass interface with
+
+26
+00:01:32,152 --> 00:01:35,859
+five live themes — Daylight, Midnight, Ocean, Emerald, and
+
+27
+00:01:35,859 --> 00:01:39,694
+Warm Paper — custom fonts, cursor glare, a snappy 2.8-second
+
+28
+00:01:39,694 --> 00:01:42,570
+theme-matched intro, and full mobile support.
+
+29
+00:01:42,920 --> 00:01:47,969
+Powered by React 19, Express 5, Gemini AI, and Python 3, Pixie
+
+30
+00:01:47,969 --> 00:01:53,017
+AI runs locally or deploys serverlessly on Netlify — ready for
+
+31
+00:01:53,017 --> 00:01:57,903
+hackathons, teams, and everyday workflows. Pixie AI, by Team
+
+32
+00:01:57,903 --> 00:01:58,880
+Pixel Forge.

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="pixieStar" x1="22" y1="4" x2="42" y2="24" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4F46E5" />
+      <stop offset="0.55" stop-color="#7C3AED" />
+      <stop offset="1" stop-color="#22D3EE" />
+    </linearGradient>
+    <linearGradient id="pixieLayerTop" x1="10" y1="26" x2="54" y2="42" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#22D3EE" stop-opacity="0.95" />
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0.88" />
+    </linearGradient>
+    <linearGradient id="pixieLayerMid" x1="10" y1="34" x2="54" y2="50" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8B5CF6" stop-opacity="0.92" />
+      <stop offset="1" stop-color="#6366F1" stop-opacity="0.88" />
+    </linearGradient>
+    <linearGradient id="pixieLayerBot" x1="10" y1="42" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4F46E5" stop-opacity="0.96" />
+      <stop offset="1" stop-color="#3730A3" stop-opacity="0.92" />
+    </linearGradient>
+  </defs>
+  <!-- Bottom Data Layer -->
+  <path d="M29.4 39.2a6 6 0 0 1 5.2 0l17 8.1a2.6 2.6 0 0 1 0 4.7l-17 8.1a6 6 0 0 1-5.2 0l-17-8.1a2.6 2.6 0 0 1 0-4.7l17-8.1Z" fill="url(#pixieLayerBot)" />
+  <!-- Middle Data Layer -->
+  <path d="M29.4 31.4a6 6 0 0 1 5.2 0l17 8.1a2.6 2.6 0 0 1 0 4.7l-17 8.1a6 6 0 0 1-5.2 0l-17-8.1a2.6 2.6 0 0 1 0-4.7l17-8.1Z" fill="url(#pixieLayerMid)" />
+  <!-- Top Data Layer -->
+  <path d="M29.4 23.6a6 6 0 0 1 5.2 0l17 8.1a2.6 2.6 0 0 1 0 4.7l-17 8.1a6 6 0 0 1-5.2 0l-17-8.1a2.6 2.6 0 0 1 0-4.7l17-8.1Z" fill="url(#pixieLayerTop)" />
+  <!-- Four-point AI Sparkle -->
+  <path d="M32 4.5l3.05 7.45L42.5 15l-7.45 3.05L32 25.5l-3.05-7.45L21.5 15l7.45-3.05L32 4.5Z" fill="url(#pixieStar)" />
+</svg>
