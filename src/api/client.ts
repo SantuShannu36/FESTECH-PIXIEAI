@@ -48,19 +48,52 @@ async function readNdjsonIngestStream(
   onProgress?: (p: IngestProgress) => void,
 ): Promise<IngestResponse> {
   if (!res.ok) {
-    const errJson = await res.json().catch(() => ({}));
-    throw new Error((errJson as { error?: string }).error || 'Extraction request failed');
+    const raw = await res.text().catch(() => '');
+    let msg = '';
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      msg = parsed.error || '';
+    } catch {
+      if (res.status === 413) msg = 'Photo is too large for this server. Try a smaller photo or fewer files.';
+      else if (res.status === 504) msg = 'Extraction timed out. Retrying with a clearer/cropped photo may help.';
+      else msg = raw && raw.length < 180 && !raw.includes('<html') ? raw : `Extraction request failed (HTTP ${res.status})`;
+    }
+    throw new Error(msg || `Extraction request failed (HTTP ${res.status})`);
   }
 
   const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/x-ndjson') || !res.body) {
-    return (await res.json()) as IngestResponse;
+  if (!contentType.includes('application/x-ndjson') || !res.body || typeof res.body.getReader !== 'function') {
+    const raw = await res.text();
+    try {
+      return JSON.parse(raw) as IngestResponse;
+    } catch {
+      throw new Error('Server returned an unexpected response while reading the photo. Please try again.');
+    }
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let finalResult: IngestResponse | null = null;
+
+  const parseLine = (trimmed: string) => {
+    let evt:
+      | { type: 'progress'; stage: string; detail: string }
+      | { type: 'result'; data: IngestResponse }
+      | { type: 'error'; error: string };
+    try {
+      evt = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (evt.type === 'progress') {
+      onProgress?.({ stage: evt.stage, detail: evt.detail });
+    } else if (evt.type === 'error') {
+      throw new Error(evt.error);
+    } else if (evt.type === 'result') {
+      finalResult = evt.data;
+    }
+  };
 
   while (true) {
     const { value, done } = await reader.read();
@@ -71,31 +104,17 @@ async function readNdjsonIngestStream(
 
     for (const line of lines) {
       const trimmed = line.trim();
-      if (!trimmed) continue;
-      const evt = JSON.parse(trimmed) as
-        | { type: 'progress'; stage: string; detail: string }
-        | { type: 'result'; data: IngestResponse }
-        | { type: 'error'; error: string };
-      if (evt.type === 'progress') {
-        onProgress?.({ stage: evt.stage, detail: evt.detail });
-      } else if (evt.type === 'error') {
-        throw new Error(evt.error);
-      } else if (evt.type === 'result') {
-        finalResult = evt.data;
-      }
+      if (trimmed) parseLine(trimmed);
     }
   }
 
+  buffer += decoder.decode();
   if (buffer.trim()) {
-    const evt = JSON.parse(buffer.trim()) as
-      | { type: 'result'; data: IngestResponse }
-      | { type: 'error'; error: string };
-    if (evt.type === 'error') throw new Error(evt.error);
-    if (evt.type === 'result') finalResult = evt.data;
+    parseLine(buffer.trim());
   }
 
   if (!finalResult) {
-    throw new Error('Incomplete response from extraction stream');
+    throw new Error('Connection ended before extraction finished. Please retry with a smaller or JPG/PNG photo.');
   }
   return finalResult;
 }
@@ -119,6 +138,52 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|heic|heif|avif|jfif|bmp|gif|tiff?)$/i;
+
+export function isLikelyImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) return true;
+  return IMAGE_EXT_RE.test(file.name || '');
+}
+
+async function decodeImageSource(file: File): Promise<{
+  width: number;
+  height: number;
+  drawable: CanvasImageSource;
+  cleanup: () => void;
+}> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() =>
+        createImageBitmap(file),
+      );
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        drawable: bitmap,
+        cleanup: () => bitmap.close(),
+      };
+    } catch {
+      // Fallback to HTMLImageElement (handles some mobile WebViews better than createImageBitmap)
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Browser image decode failed'));
+    };
+    el.src = url;
+  });
+  return {
+    width: img.naturalWidth || img.width,
+    height: img.naturalHeight || img.height,
+    drawable: img,
+    cleanup: () => URL.revokeObjectURL(url),
+  };
+}
+
 async function compressImageForUpload(file: File): Promise<{
   file: File;
   origSize: number;
@@ -126,42 +191,24 @@ async function compressImageForUpload(file: File): Promise<{
   optimized: boolean;
 }> {
   const origSize = file.size;
-  if (!file.type.startsWith('image/') || file.type === 'image/svg+xml' || file.type === 'image/gif') {
+  if (!isLikelyImageFile(file) || file.type === 'image/svg+xml' || file.type === 'image/gif') {
     return { file, origSize, newSize: origSize, optimized: false };
   }
 
   try {
-    const MAX_DIM = 1800;
-    let width = 0;
-    let height = 0;
-    let drawable: CanvasImageSource;
-    let cleanup: () => void = () => {};
-
-    if (typeof createImageBitmap === 'function') {
-      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() =>
-        createImageBitmap(file),
-      );
-      width = bitmap.width;
-      height = bitmap.height;
-      drawable = bitmap;
-      cleanup = () => bitmap.close();
-    } else {
-      const url = URL.createObjectURL(file);
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = reject;
-        el.src = url;
-      });
-      width = img.naturalWidth;
-      height = img.naturalHeight;
-      drawable = img;
-      cleanup = () => URL.revokeObjectURL(url);
+    const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    // Slightly tighter cap on mobile phones keeps 12-48MP camera photos crisp, fast, and under serverless limits
+    const MAX_DIM = isMobile ? 1600 : 1800;
+    const { width, height, drawable, cleanup } = await decodeImageSource(file);
+    if (!width || !height) {
+      cleanup();
+      return { file, origSize, newSize: origSize, optimized: false };
     }
 
     const maxEdge = Math.max(width, height);
-    // Keep small crisp lossless screenshots untouched so tiny UI text stays pixel-sharp
-    if (origSize <= 450_000 && maxEdge <= MAX_DIM) {
+    const isHeic = /\.heic|\.heif|\.avif$/i.test(file.name) || /heic|heif|avif/i.test(file.type);
+    // Keep small crisp lossless screenshots untouched unless they're HEIC/HEIF/AVIF (convert for universal support)
+    if (!isHeic && origSize <= 450_000 && maxEdge <= MAX_DIM) {
       cleanup();
       return { file, origSize, newSize: origSize, optimized: false };
     }
@@ -186,23 +233,29 @@ async function compressImageForUpload(file: File): Promise<{
     cleanup();
 
     const encode = (mime: string, quality: number) =>
-      new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mime, quality));
+      new Promise<Blob | null>((resolve) => {
+        try {
+          canvas.toBlob(resolve, mime, quality);
+        } catch {
+          resolve(null);
+        }
+      });
 
-    // WebP offers ~25-35% smaller uploads with sharper text edges; fallback to JPEG
-    let blob = await encode('image/webp', 0.84);
+    // JPEG is universally decodable on every mobile browser/server; WebP is smaller where supported
+    let blob = await encode('image/webp', isMobile ? 0.80 : 0.84);
     let ext = 'webp';
-    if (!blob || blob.type !== 'image/webp') {
-      blob = await encode('image/jpeg', 0.86);
+    if (!blob || blob.size === 0 || blob.type !== 'image/webp') {
+      blob = await encode('image/jpeg', isMobile ? 0.82 : 0.86);
       ext = 'jpg';
     }
 
-    if (!blob || blob.size >= origSize * 0.95) {
+    if (!blob || blob.size === 0 || (!isHeic && blob.size >= origSize * 0.95)) {
       return { file, origSize, newSize: origSize, optimized: false };
     }
 
     const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
     const nextFile = new File([blob], `${baseName}.${ext}`, {
-      type: blob.type,
+      type: blob.type || `image/${ext === 'jpg' ? 'jpeg' : ext}`,
       lastModified: file.lastModified,
     });
     return { file: nextFile, origSize, newSize: nextFile.size, optimized: true };
@@ -218,7 +271,7 @@ export async function ingestFiles(
   modelTier: AIModelTier = 'auto',
   onProgress?: (p: IngestProgress) => void,
 ): Promise<IngestResponse> {
-  const hasImages = files.some((f) => f.type.startsWith('image/'));
+  const hasImages = files.some((f) => isLikelyImageFile(f));
   if (hasImages) {
     onProgress?.({
       stage: 'Optimizing Photos',
@@ -244,12 +297,16 @@ export async function ingestFiles(
   if (prompt && prompt.trim()) form.append('prompt', prompt.trim());
   form.append('modelTier', modelTier);
 
+  const firstProcessedImage = processed.find((p) => isLikelyImageFile(p.file))?.file;
+  const previewUrl = firstProcessedImage ? URL.createObjectURL(firstProcessedImage) : undefined;
+
   const res = await fetch('/api/ingest?stream=1', {
     method: 'POST',
     headers: buildHeaders(apiKey),
     body: form,
   });
-  return readNdjsonIngestStream(res, onProgress);
+  const result = await readNdjsonIngestStream(res, onProgress);
+  return previewUrl && !result.previewUrl ? { ...result, previewUrl } : result;
 }
 
 export async function ingestRawText(

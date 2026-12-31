@@ -52,7 +52,7 @@ async function createInteractionFastFallback(params: {
   previousInteractionId?: string;
 }) {
   const primary = resolveGeminiConfig(params.tier);
-  const timeoutMs = primary.model === 'gemini-3.5-flash-lite' ? 20_000 : 10_000;
+  const timeoutMs = primary.model === 'gemini-3.5-flash-lite' ? 30_000 : 14_000;
   const ai = getGeminiClient(params.apiKey, timeoutMs);
 
   const runCall = async (model: GeminiModelName, thinkingLevel: ThinkingLevel, client: GoogleGenAI) => {
@@ -145,6 +145,32 @@ const EXTRACTION_RESPONSE_SCHEMA = {
       description: 'Domain label e.g. Academic Student Roster, Financial Ledger, Sales Pipeline, HR Directory.',
     },
     summary: { type: 'string', description: '2-sentence executive summary of the data.' },
+    contentKind: {
+      type: 'string',
+      enum: ['table', 'document', 'notes', 'mixed'],
+      description: 'Best natural kind of the input: table (rosters, invoices, spreadsheets), document (letters, essays, articles, paragraphs), notes (bullet lists, rough handwritten notes), or mixed.',
+    },
+    extractedText: {
+      type: 'string',
+      description: 'VERBATIM transcription of every word, heading, punctuation mark, numbering, salutation, signature, and line break EXACTLY as shown in the source image/text. Never summarize or omit lines.',
+    },
+    exactBlocks: {
+      type: 'array',
+      description: 'Line-by-line or paragraph-by-paragraph visual blocks matching the EXACT font size, bolding, italic, underline, alignment, and spacing seen in the image (use "" text for intentional blank lines).',
+      items: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          size: { type: 'number', description: 'Font size in points (e.g. 20-26 main title, 14-16 subheading, 11 body, 9 caption).' },
+          bold: { type: 'boolean' },
+          italic: { type: 'boolean' },
+          underline: { type: 'boolean' },
+          align: { type: 'string', enum: ['left', 'center', 'right'] },
+          spaceAfter: { type: 'number', description: 'Vertical gap in points after this block (e.g. 0, 4, 8, 12).' },
+        },
+        required: ['text', 'size'],
+      },
+    },
     executiveBrief: {
       type: 'string',
       description: 'Short executive paragraph for Word/PowerPoint reports.',
@@ -316,6 +342,17 @@ interface GeminiExtractedPayload {
   subtitle: string;
   domainCategory: string;
   summary: string;
+  contentKind?: 'table' | 'document' | 'notes' | 'mixed';
+  extractedText?: string;
+  exactBlocks?: Array<{
+    text: string;
+    size: number;
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    align?: 'left' | 'center' | 'right';
+    spaceAfter?: number;
+  }>;
   executiveBrief?: string;
   pptxHeadline?: string;
   chartTitle?: string;
@@ -367,22 +404,23 @@ export async function extractWithGemini(params: {
   const cfg = resolveGeminiConfig(tier);
   const filenames = params.sources.map((s) => s.sourceFilename).join(', ');
   const primarySource = params.sources[0];
-  const maxEdge = tier === 'deep' || tier === 'balanced' ? 1800 : 1600;
+  const maxEdge = tier === 'deep' || tier === 'balanced' ? 1800 : 1400;
 
   const instructionText = [
-    `Extract all structured records from (${filenames}) into clean JSON.`,
-    params.sources.length > 1 ? 'Merge matching schemas across files into one unified table without duplicating headers.' : '',
+    `Read and extract all content from (${filenames}) into clean JSON.`,
+    params.sources.length > 1 ? 'Combine multiple inputs cleanly without duplicating headers.' : '',
     params.customPrompt ? `User instructions: ${params.customPrompt}` : '',
-    'Rules: Handle rotated/shadowed phone photos and colored table headers carefully. Watch OCR confusables (0 vs O, 1 vs I/l). Preserve exact numbers, currencies, percentages, dates, and emails. Output "" for missing/dash cells and flag them in dataQualityNotes. Keep every row aligned with columns[]. Rank topFormats (top 3).',
+    'Rules: Always transcribe extractedText VERBATIM with exact wording, headings, punctuation, numbering, blank lines, and line breaks EXACTLY as seen in the source (never summarize or skip lines). Also populate exactBlocks[] matching every visible line/heading/paragraph with its TRUE relative font size in pt (e.g. 20-24 main heading, 14-16 section heading, 11 normal body, 9-10 footer/date), bold, italic, underline, align (left/center/right), and spaceAfter pt gap exactly as seen visually in the photo. Set contentKind to "table" (clear rows/columns like rosters, invoices, sheets), "document" (letters, essays, articles, forms), "notes" (bullets, reminders, rough handwritten notes), or "mixed". Handle rotated/shadowed phone photos and colored headers carefully. Watch OCR confusables (0 vs O, 1 vs I/l). Also populate columns[]/rows[][] cleanly when tabular records exist (use "" for missing cells). Rank topFormats (top 3).',
   ]
     .filter(Boolean)
     .join('\n');
 
-  // Optimize all images/sources concurrently in parallel
+  // Optimize all images/sources concurrently in parallel (handles missing/octet-stream mobile MIMEs!)
   const preparedBlocks = await Promise.all(
     params.sources.map(async (src): Promise<Record<string, unknown> | null> => {
-      if (src.buffer && src.mimeType?.startsWith('image/')) {
-        const optimized = await optimizeImageForGemini(src.buffer, src.mimeType, maxEdge);
+      if (src.buffer && (src.sourceType === 'image' || src.mimeType?.startsWith('image/'))) {
+        const safeMime = src.mimeType?.startsWith('image/') ? src.mimeType : 'image/jpeg';
+        const optimized = await optimizeImageForGemini(src.buffer, safeMime, maxEdge);
         return {
           type: 'image',
           data: optimized.data,
@@ -422,8 +460,9 @@ export async function extractWithGemini(params: {
     schema: EXTRACTION_RESPONSE_SCHEMA,
   });
 
-  const text = interaction.output_text || '{}';
-  const parsed = JSON.parse(text) as GeminiExtractedPayload;
+  const rawOutput = (interaction.output_text || '{}').trim();
+  const cleanJson = rawOutput.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const parsed = JSON.parse(cleanJson) as GeminiExtractedPayload;
 
   const columns: DataColumn[] = (parsed.columns || []).map((c, idx) => ({
     key: slugifyKey(c.key || c.label, idx),
@@ -470,7 +509,22 @@ export async function extractWithGemini(params: {
     extractionEngine: modelUsed as ExtractionEngine,
     confidence: Math.min(100, Math.max(0, Number(parsed.confidence) || 96)),
     processingMs: Date.now() - startedAt,
-    rawTextPreview: params.sources.map((s) => s.rawText).filter(Boolean).join('\n').slice(0, 4000) || undefined,
+    contentKind: parsed.contentKind,
+    exactBlocks: Array.isArray(parsed.exactBlocks) && parsed.exactBlocks.length > 0
+      ? parsed.exactBlocks.map((b) => ({
+          text: String(b.text ?? ''),
+          size: Math.min(40, Math.max(8, Number(b.size) || 11)),
+          bold: Boolean(b.bold),
+          italic: Boolean(b.italic),
+          underline: Boolean(b.underline),
+          align: b.align === 'center' || b.align === 'right' ? b.align : 'left',
+          spaceAfter: Math.min(28, Math.max(0, Number(b.spaceAfter) || 4)),
+        }))
+      : undefined,
+    rawTextPreview:
+      (parsed.extractedText && parsed.extractedText.trim()) ||
+      params.sources.map((s) => s.rawText).filter(Boolean).join('\n').slice(0, 20000) ||
+      undefined,
   });
 
   if (extractionCache.size >= MAX_EXTRACTION_CACHE) {

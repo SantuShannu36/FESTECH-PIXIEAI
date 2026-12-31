@@ -578,6 +578,8 @@ export function enrichDataset(partial: {
   confidence: number;
   processingMs?: number;
   rawTextPreview?: string;
+  exactBlocks?: StructuredDataset['exactBlocks'];
+  contentKind?: StructuredDataset['contentKind'];
   interactionId?: string;
 }): StructuredDataset {
   const columns = partial.columns.map((col, idx) => {
@@ -636,6 +638,14 @@ export function enrichDataset(partial: {
     notes,
   );
 
+  const inferredKind: NonNullable<StructuredDataset['contentKind']> =
+    partial.contentKind ||
+    (columns.length >= 3 && rows.length >= 2
+      ? 'table'
+      : partial.rawTextPreview && partial.rawTextPreview.length > 140
+        ? 'document'
+        : 'notes');
+
   return {
     id: partial.id || crypto.randomUUID(),
     title: partial.title,
@@ -655,6 +665,8 @@ export function enrichDataset(partial: {
     confidence: partial.confidence,
     processingMs: partial.processingMs,
     rawTextPreview: partial.rawTextPreview,
+    exactBlocks: partial.exactBlocks,
+    contentKind: inferredKind,
     interactionId: partial.interactionId,
   };
 }

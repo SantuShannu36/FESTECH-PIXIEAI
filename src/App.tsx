@@ -2,11 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Code2,
   Eye,
   EyeOff,
+  FileCheck2,
+  FileText,
+  Image as ImageIcon,
   KeyRound,
+  ListChecks,
   PlusCircle,
+  Presentation,
   Sparkles,
+  Table2,
   Zap,
 } from 'lucide-react';
 import type {
@@ -16,6 +23,7 @@ import type {
   OutputFormat,
   SamplePreset,
   StructuredDataset,
+  WorkspaceOutputMode,
 } from '../shared/types';
 import {
   downloadConversion,
@@ -25,6 +33,7 @@ import {
   ingestFiles,
   ingestRawText,
   ingestSample,
+  isLikelyImageFile,
   previewConversion,
   runAutoClean,
   sendBrainMessage,
@@ -45,6 +54,8 @@ import { ConversionHub } from './components/ConversionHub';
 import { DataGridEditor } from './components/DataGridEditor';
 import { FormatPreviewModal } from './components/FormatPreviewModal';
 import { IngestStudio } from './components/IngestStudio';
+import { OutputChoiceCard } from './components/OutputChoiceCard';
+import { OutputModeView } from './components/OutputModeView';
 import { PixieLogo } from './components/PixieLogo';
 import { PythonStudioPanel } from './components/PythonStudioPanel';
 import { StartupSplash } from './components/StartupSplash';
@@ -77,6 +88,7 @@ export function App() {
 
   const [samples, setSamples] = useState<SamplePreset[]>([]);
   const [dataset, setDataset] = useState<StructuredDataset | null>(null);
+  const [outputMode, setOutputMode] = useState<WorkspaceOutputMode | null>(null);
   const [sourceImageUrl, setSourceImageUrl] = useState<string | null>(null);
   const [showSourcePreview, setShowSourcePreview] = useState(true);
 
@@ -149,7 +161,7 @@ export function App() {
     setToast({ kind, text });
     setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
-    }, 4500);
+    }, kind === 'error' ? 7500 : 4500);
   }, []);
 
   useEffect(() => {
@@ -203,6 +215,8 @@ export function App() {
   const initializeWorkspaceFromDataset = useCallback(
     (nextDataset: StructuredDataset, previewUrl: string | null, warning?: string) => {
       setDataset(nextDataset);
+      // Ask the user after reading what format/view they want instead of forcing a table
+      setOutputMode(null);
       setSourceImageUrl((prev) => {
         if (prev && prev.startsWith('blob:') && prev !== previewUrl) {
           URL.revokeObjectURL(prev);
@@ -250,9 +264,9 @@ export function App() {
       setIngesting(true);
       setProgressSteps([{ stage: 'Uploading', detail: `Preparing ${files.length} file(s)...` }]);
       try {
-        const firstImage = files.find((f) => f.type.startsWith('image/'));
-        const localImagePreview = firstImage ? URL.createObjectURL(firstImage) : null;
         const res = await ingestFiles(files, prompt, apiKey, modelTier, pushProgress);
+        const firstImage = files.find((f) => isLikelyImageFile(f));
+        const localImagePreview = res.previewUrl || (firstImage ? URL.createObjectURL(firstImage) : null);
         initializeWorkspaceFromDataset(res.dataset, localImagePreview, res.fallbackWarning);
         showToast('success', `Extracted ${res.dataset.rows.length} records from ${files.length} file(s)`);
       } catch (err) {
@@ -329,7 +343,11 @@ export function App() {
       if (!ds) return;
       setBusyFormat(format);
       try {
-        const filename = await downloadConversion(ds, format, conversionOptions);
+        const mergedOptions: ConversionOptions = {
+          ...conversionOptions,
+          outputMode: outputMode || undefined,
+        };
+        const filename = await downloadConversion(ds, format, mergedOptions);
         showToast('success', `Downloaded ${filename}`);
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : 'Conversion failed');
@@ -337,17 +355,21 @@ export function App() {
         setBusyFormat(null);
       }
     },
-    [dataset, conversionOptions, showToast],
+    [dataset, conversionOptions, outputMode, showToast],
   );
 
   const handleDownloadZip = async () => {
     if (!dataset) return;
     setBusyFormat('zip');
     try {
+      const mergedOptions: ConversionOptions = {
+        ...conversionOptions,
+        outputMode: outputMode || undefined,
+      };
       const filename = await downloadZipBundle(
         dataset,
         ['xlsx', 'docx', 'pptx', 'pdf', 'csv', 'json', 'sql', 'md', 'html'],
-        conversionOptions,
+        mergedOptions,
       );
       showToast('success', `Downloaded complete bundle ${filename}`);
     } catch (err) {
@@ -363,7 +385,11 @@ export function App() {
     setPreviewLoading(true);
     setPreviewData(null);
     try {
-      const data = await previewConversion(dataset, format, conversionOptions);
+      const mergedOptions: ConversionOptions = {
+        ...conversionOptions,
+        outputMode: outputMode || undefined,
+      };
+      const data = await previewConversion(dataset, format, mergedOptions);
       setPreviewData(data);
     } catch (err) {
       setPreviewFormat(null);
@@ -527,6 +553,7 @@ export function App() {
                   type="button"
                   onClick={() => {
                     setDataset(null);
+                    setOutputMode(null);
                     setSourceImageUrl((prev) => {
                       if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
                       return null;
@@ -592,17 +619,91 @@ export function App() {
             onSubmitRawText={handleSubmitRawText}
             onLoadSample={handleLoadSample}
           />
+        ) : !outputMode ? (
+          <OutputChoiceCard
+            dataset={dataset}
+            sourceImageUrl={sourceImageUrl}
+            onSelectMode={(mode) => {
+              setOutputMode(mode);
+              if (mode === 'poster') {
+                setTimeout(() => {
+                  document.getElementById('section-python')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 120);
+              }
+            }}
+            onCustomTransform={(instruction) => {
+              const lower = instruction.toLowerCase();
+              const targetMode: WorkspaceOutputMode =
+                /exact|same as|verbatim|as in (?:the )?image|original|like image/.test(lower)
+                  ? 'exact'
+                  : /bullet|summary|point|note|takeaway/.test(lower)
+                    ? 'notes'
+                    : /letter|doc|document|paragraph|essay|article|prose|text/.test(lower)
+                      ? 'document'
+                      : /slide|ppt|pptx|deck|presentation/.test(lower)
+                        ? 'slides'
+                        : /json|api|sql|code|schema/.test(lower)
+                          ? 'json'
+                          : /poster|infographic|png|chart|nlp/.test(lower)
+                            ? 'poster'
+                            : 'table';
+              setOutputMode(targetMode);
+              if (!/exact|same as|verbatim|as in (?:the )?image/.test(lower)) {
+                handleSendBrainMessage(instruction);
+              }
+            }}
+          />
         ) : (
           <div className="mx-auto max-w-[1440px] px-3 py-4 sm:px-6 sm:py-5">
-            {/* Mobile Quick-Jump Pill Bar (thumb navigation between Exports, Python AI, Table & AI Brain) */}
+            {/* Compact Output Mode Switcher Bar (switch anytime without re-uploading!) */}
+            <div className="mb-3 sm:mb-4 flex items-center gap-1.5 overflow-x-auto pixie-no-scrollbar rounded-2xl pixie-glass-card p-1.5">
+              {(
+                [
+                  { id: 'exact', label: 'Exact as Image', icon: FileCheck2 },
+                  { id: 'table', label: 'Table', icon: Table2 },
+                  { id: 'document', label: 'Document', icon: FileText },
+                  { id: 'notes', label: 'Notes', icon: ListChecks },
+                  { id: 'slides', label: 'Slides', icon: Presentation },
+                  { id: 'json', label: 'JSON', icon: Code2 },
+                  { id: 'poster', label: 'Poster PNG', icon: ImageIcon },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = outputMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setOutputMode(item.id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? 'pixie-btn-primary'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {item.label}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setOutputMode(null)}
+                className="ml-auto shrink-0 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                All Options
+              </button>
+            </div>
+
+            {/* Mobile Quick-Jump Pill Bar (thumb navigation between active view, Exports, Python AI & AI Brain) */}
             <nav
               aria-label="Workspace sections"
               className="lg:hidden mb-4 grid grid-cols-4 gap-1 rounded-2xl pixie-glass-card p-1.5"
             >
               {[
+                { id: 'section-active-view', label: outputMode === 'table' ? 'Table' : 'View' },
                 { id: 'section-exports', label: 'Exports' },
                 { id: 'section-python', label: 'Python AI' },
-                { id: 'section-grid', label: 'Table' },
                 { id: 'section-brain', label: 'AI Brain' },
               ].map((tab) => (
                 <button
@@ -680,6 +781,31 @@ export function App() {
                   )}
                 </section>
 
+                {/* Active Chosen Output View (NEVER forces Table unless user chose Table!) */}
+                <div id="section-active-view" className="scroll-mt-24">
+                  {outputMode === 'table' ? (
+                    <DataGridEditor
+                      dataset={dataset}
+                      onUpdateDataset={setDataset}
+                      onAskAiToFix={handleSendBrainMessage}
+                    />
+                  ) : outputMode === 'poster' ? (
+                    <div id="section-python" className="scroll-mt-24">
+                      <PythonStudioPanel dataset={dataset} onNotify={showToast} />
+                    </div>
+                  ) : (
+                    <OutputModeView
+                      mode={outputMode}
+                      dataset={dataset}
+                      options={conversionOptions}
+                      onChangeOptions={setConversionOptions}
+                      onUpdateDataset={setDataset}
+                      onConvert={(fmt) => handleConvert(fmt)}
+                      onNotify={showToast}
+                    />
+                  )}
+                </div>
+
                 {/* Conversion Options Hub */}
                 <div id="section-exports" className="scroll-mt-24">
                   <ConversionHub
@@ -694,19 +820,12 @@ export function App() {
                   />
                 </div>
 
-                {/* Python AI Studio (NLP & Infographic Image Generation) */}
-                <div id="section-python" className="scroll-mt-24">
-                  <PythonStudioPanel dataset={dataset} onNotify={showToast} />
-                </div>
-
-                {/* Editable Data Grid + Quality Audit */}
-                <div id="section-grid" className="scroll-mt-24">
-                  <DataGridEditor
-                    dataset={dataset}
-                    onUpdateDataset={setDataset}
-                    onAskAiToFix={handleSendBrainMessage}
-                  />
-                </div>
+                {/* Python AI Studio (shown below Exports when not already at top in poster mode) */}
+                {outputMode !== 'poster' && (
+                  <div id="section-python" className="scroll-mt-24">
+                    <PythonStudioPanel dataset={dataset} onNotify={showToast} />
+                  </div>
+                )}
               </div>
 
               {/* Right AI Brain Assistant (4 cols) */}

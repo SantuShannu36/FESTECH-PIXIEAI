@@ -298,8 +298,8 @@ export function IngestStudio({
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/*,.pdf,.xlsx,.xls,.csv,.tsv,.docx,.json,.txt,.md"
-              className="hidden"
+              accept="image/*,.heic,.heif,.avif,.jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv,.tsv,.docx,.json,.txt,.md"
+              className="sr-only"
               onChange={(e) => {
                 const files = Array.from(e.target.files || []);
                 if (files.length > 0) onUploadFiles(files, prompt);
@@ -309,9 +309,9 @@ export function IngestStudio({
             <input
               ref={cameraInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif,.jpg,.jpeg,.png"
               capture="environment"
-              className="hidden"
+              className="sr-only"
               onChange={(e) => {
                 const files = Array.from(e.target.files || []);
                 if (files.length > 0) onUploadFiles(files, prompt);

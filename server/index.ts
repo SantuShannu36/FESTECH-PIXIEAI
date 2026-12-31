@@ -66,9 +66,38 @@ function resolveApiKey(req: Request): string | undefined {
   return envKey || undefined;
 }
 
+const IMAGE_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.heic',
+  '.heif',
+  '.avif',
+  '.jfif',
+  '.bmp',
+  '.gif',
+  '.tif',
+  '.tiff',
+]);
+
+function normalizeImageMime(filename: string, mimeType: string): string {
+  if (mimeType && mimeType.startsWith('image/')) return mimeType;
+  const ext = path.extname(filename).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.heic') return 'image/heic';
+  if (ext === '.heif') return 'image/heif';
+  if (ext === '.avif') return 'image/avif';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.bmp') return 'image/bmp';
+  if (ext === '.tif' || ext === '.tiff') return 'image/tiff';
+  return 'image/jpeg';
+}
+
 function detectSourceType(filename: string, mimeType: string): StructuredDataset['sourceType'] {
   const ext = path.extname(filename).toLowerCase();
-  if (mimeType.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tiff'].includes(ext)) {
+  if ((mimeType && mimeType.startsWith('image/')) || IMAGE_EXTENSIONS.has(ext)) {
     return 'image';
   }
   if (ext === '.pdf' || mimeType === 'application/pdf') return 'pdf';
@@ -128,7 +157,7 @@ async function ingestSources(params: {
           }
           return {
             buffer: item.buffer,
-            mimeType: item.mimeType,
+            mimeType: sourceType === 'image' ? normalizeImageMime(item.filename, item.mimeType) : item.mimeType,
             rawText: textForGemini,
             sourceType,
             sourceFilename: item.filename,
@@ -205,6 +234,22 @@ const multiUpload = upload.fields([
   { name: 'files', maxCount: 10 },
 ]);
 
+function handleMultiUpload(req: Request, res: Response, next: express.NextFunction) {
+  multiUpload(req, res, (err: unknown) => {
+    if (!err) {
+      next();
+      return;
+    }
+    const msg =
+      err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'LIMIT_FILE_SIZE'
+        ? 'Photo/file exceeds the 25 MB upload limit. Please use a smaller photo.'
+        : err instanceof Error
+          ? err.message
+          : 'Upload failed.';
+    res.status(400).json({ error: msg });
+  });
+}
+
 app.get('/api/health', (req: Request, res: Response) => {
   const hasServerKey = Boolean((process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim());
   const hasHeaderKey = Boolean(req.header('x-gemini-api-key')?.trim());
@@ -221,7 +266,7 @@ app.get('/api/samples', (_req: Request, res: Response) => {
   res.json({ samples: SAMPLE_PRESETS });
 });
 
-app.post('/api/ingest', multiUpload, async (req: Request, res: Response) => {
+app.post('/api/ingest', handleMultiUpload, async (req: Request, res: Response) => {
   const wantsStream = req.query.stream === '1';
   const sendNdjson = (payload: Record<string, unknown>) => {
     res.write(`${JSON.stringify(payload)}\n`);
@@ -229,7 +274,9 @@ app.post('/api/ingest', multiUpload, async (req: Request, res: Response) => {
 
   if (wantsStream) {
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
   }
 
   try {

@@ -59,6 +59,34 @@ export interface BrainStep {
 
 export type AIModelTier = 'auto' | 'fast' | 'balanced' | 'deep';
 
+export type ContentKind = 'table' | 'document' | 'notes' | 'mixed';
+
+export type WorkspaceOutputMode =
+  | 'exact'
+  | 'table'
+  | 'document'
+  | 'notes'
+  | 'slides'
+  | 'json'
+  | 'poster';
+
+export interface ExactBlock {
+  text: string;
+  size: number; // font size in pt (8..40)
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  align?: 'left' | 'center' | 'right';
+  spaceAfter?: number; // pt spacing after block (0..28)
+}
+
+export interface ExactFormatStyle {
+  fontFamily?: 'sans' | 'arial' | 'serif' | 'mono';
+  sizeScale?: number; // 0.75..1.5
+  lineSpacing?: number; // 1.0..2.0
+  margin?: 'narrow' | 'normal' | 'wide';
+}
+
 export type ExtractionEngine =
   | 'gemini-4-hydrogen'
   | 'gemini-3.5-flash-lite'
@@ -91,6 +119,8 @@ export interface AIConversionBlueprint {
 }
 
 export interface ConversionOptions {
+  outputMode?: WorkspaceOutputMode;
+  exactStyle?: ExactFormatStyle;
   includeSummary?: boolean;
   includeInsights?: boolean;
   includeFormulas?: boolean;
@@ -121,6 +151,8 @@ export interface StructuredDataset {
   confidence: number;
   processingMs?: number;
   rawTextPreview?: string;
+  exactBlocks?: ExactBlock[];
+  contentKind?: ContentKind;
   interactionId?: string;
 }
 

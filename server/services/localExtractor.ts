@@ -302,7 +302,14 @@ export async function extractImageLocally(
   }
 
   // Single-pass orientation, optimal resolution (1800-2200px), shadow removal & fast PNG encode
-  const meta = await sharp(buffer).metadata();
+  let meta: sharp.Metadata;
+  try {
+    meta = await sharp(buffer).metadata();
+  } catch {
+    throw new Error(
+      `Could not decode image "${filename}". If it is HEIC/AVIF or corrupted, try retaking or saving it as JPG/PNG.`,
+    );
+  }
   const orientedW =
     meta.orientation && meta.orientation >= 5 && meta.orientation <= 8
       ? meta.height || meta.width || 1800

@@ -25,6 +25,8 @@ import type {
   CellValue,
   ConversionOptions,
   DataColumn,
+  ExactBlock,
+  ExactFormatStyle,
   OutputFormat,
   StructuredDataset,
 } from '../../shared/types.js';
@@ -96,6 +98,135 @@ function formatCellDisplay(val: CellValue): string {
   return String(val);
 }
 
+function resolveExportMode(
+  dataset: StructuredDataset,
+  options?: ConversionOptions,
+): NonNullable<ConversionOptions['outputMode']> {
+  if (options?.outputMode) return options.outputMode;
+  if (dataset.contentKind === 'document') return 'document';
+  if (dataset.contentKind === 'notes') return 'notes';
+  return 'table';
+}
+
+function getExactSourceText(dataset: StructuredDataset): string {
+  if (dataset.rawTextPreview && dataset.rawTextPreview.trim().length > 0) {
+    return dataset.rawTextPreview.replace(/\r\n/g, '\n').trim();
+  }
+  const parts: string[] = [dataset.title];
+  if (dataset.subtitle) parts.push(dataset.subtitle);
+  parts.push('', dataset.summary);
+  if (dataset.insights.length > 0) {
+    parts.push('', ...dataset.insights.map((i) => `- ${i}`));
+  }
+  return parts.join('\n').trim();
+}
+
+function getNoteBullets(dataset: StructuredDataset): string[] {
+  const out: string[] = [];
+  if (dataset.summary) out.push(dataset.summary);
+  dataset.insights.forEach((i) => {
+    if (i && !out.includes(i)) out.push(i);
+  });
+  (dataset.blueprint?.actionItems || []).forEach((a) => {
+    if (a && !out.includes(a)) out.push(a);
+  });
+  if (out.length < 4 && dataset.rawTextPreview) {
+    dataset.rawTextPreview
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+      .filter((l) => l.length > 6 && !out.includes(l))
+      .slice(0, 14)
+      .forEach((l) => out.push(l));
+  }
+  return out;
+}
+
+function getResolvedExactBlocks(dataset: StructuredDataset): ExactBlock[] {
+  if (dataset.exactBlocks && dataset.exactBlocks.length > 0) {
+    return dataset.exactBlocks.map((b) => ({
+      text: b.text ?? '',
+      size: Math.min(40, Math.max(8, Number(b.size) || 11)),
+      bold: Boolean(b.bold),
+      italic: Boolean(b.italic),
+      underline: Boolean(b.underline),
+      align: b.align === 'center' || b.align === 'right' ? b.align : 'left',
+      spaceAfter: Math.min(28, Math.max(0, b.spaceAfter ?? 4)),
+    }));
+  }
+  return getExactSourceText(dataset)
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      const isHeading =
+        trimmed.length > 0 &&
+        trimmed.length <= 64 &&
+        !trimmed.endsWith('.') &&
+        (trimmed === trimmed.toUpperCase() && /[A-Z]/.test(trimmed));
+      return {
+        text: line,
+        size: isHeading ? 15 : 11,
+        bold: isHeading,
+        italic: false,
+        underline: false,
+        align: 'left' as const,
+        spaceAfter: trimmed === '' ? 8 : isHeading ? 6 : 3,
+      };
+    });
+}
+
+function resolveExactStyle(options?: ConversionOptions): Required<ExactFormatStyle> {
+  const s = options?.exactStyle || {};
+  return {
+    fontFamily: s.fontFamily || 'sans',
+    sizeScale: Math.min(1.5, Math.max(0.75, Number(s.sizeScale) || 1)),
+    lineSpacing: Math.min(2.0, Math.max(1.0, Number(s.lineSpacing) || 1.25)),
+    margin: s.margin || 'normal',
+  };
+}
+
+function exactDocxFont(ff: ExactFormatStyle['fontFamily']): string {
+  switch (ff) {
+    case 'serif': return 'Times New Roman';
+    case 'mono': return 'Consolas';
+    case 'arial': return 'Arial';
+    default: return 'Calibri';
+  }
+}
+
+function exactPdfFont(ff: ExactFormatStyle['fontFamily'], bold?: boolean, italic?: boolean): string {
+  if (ff === 'serif') {
+    if (bold && italic) return 'Times-BoldItalic';
+    if (bold) return 'Times-Bold';
+    if (italic) return 'Times-Italic';
+    return 'Times-Roman';
+  }
+  if (ff === 'mono') {
+    if (bold && italic) return 'Courier-BoldOblique';
+    if (bold) return 'Courier-Bold';
+    if (italic) return 'Courier-Oblique';
+    return 'Courier';
+  }
+  if (bold && italic) return 'Helvetica-BoldOblique';
+  if (bold) return 'Helvetica-Bold';
+  if (italic) return 'Helvetica-Oblique';
+  return 'Helvetica';
+}
+
+function exactCssFont(ff: ExactFormatStyle['fontFamily']): string {
+  switch (ff) {
+    case 'serif': return '"Times New Roman", Times, Georgia, serif';
+    case 'mono': return 'Consolas, "JetBrains Mono", ui-monospace, monospace';
+    case 'arial': return 'Arial, Helvetica, sans-serif';
+    default: return 'Calibri, "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif';
+  }
+}
+
+function exactMarginPt(m: ExactFormatStyle['margin']): number {
+  if (m === 'narrow') return 36;
+  if (m === 'wide') return 72;
+  return 54;
+}
+
 function excelColLetter(colIdx1Based: number): string {
   let n = colIdx1Based;
   let letter = '';
@@ -115,6 +246,23 @@ export async function generateExcel(
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Pixie AI Studio';
   workbook.created = new Date();
+  const mode = resolveExportMode(dataset, options);
+
+  // Preserve exact/document text inside a clean first tab when user chose non-table output
+  if ((mode === 'exact' || mode === 'document' || mode === 'notes') && dataset.rawTextPreview) {
+    const txtSheet = workbook.addWorksheet(mode === 'exact' ? 'Exact Content' : 'Document Text');
+    txtSheet.getColumn(1).width = 110;
+    const lines =
+      mode === 'notes'
+        ? getNoteBullets(dataset).map((b) => `• ${b}`)
+        : getExactSourceText(dataset).split('\n');
+    lines.forEach((ln, idx) => {
+      const r = txtSheet.getRow(idx + 1);
+      r.getCell(1).value = ln;
+      r.getCell(1).font = { name: 'Calibri', size: 11, color: { argb: `FF${theme.textDark}` } };
+      r.getCell(1).alignment = { wrapText: true, vertical: 'top' };
+    });
+  }
 
   const sheet = workbook.addWorksheet('Data Grid', {
     views: [{ state: 'frozen', ySplit: 4 }],
@@ -402,6 +550,120 @@ export async function generateDocx(
   options?: ConversionOptions,
 ): Promise<Buffer> {
   const theme = getTheme(options);
+  const mode = resolveExportMode(dataset, options);
+
+  // EXACT / DOCUMENT / NOTES modes match the overview faithfully (NO forced table!)
+  if (mode === 'exact' || mode === 'document' || mode === 'notes') {
+    const docChildren: Paragraph[] = [];
+    if (mode === 'exact') {
+      const style = resolveExactStyle(options);
+      const docxFont = exactDocxFont(style.fontFamily);
+      const marginTwips = exactMarginPt(style.margin) * 20;
+      const lineTwips = Math.round(style.lineSpacing * 240);
+      getResolvedExactBlocks(dataset).forEach((b) => {
+        const align =
+          b.align === 'center'
+            ? AlignmentType.CENTER
+            : b.align === 'right'
+              ? AlignmentType.RIGHT
+              : AlignmentType.LEFT;
+        docChildren.push(
+          new Paragraph({
+            alignment: align,
+            spacing: {
+              after: b.text.trim() === '' ? 120 : Math.round((b.spaceAfter ?? 4) * 20),
+              line: lineTwips,
+            },
+            children: [
+              new TextRun({
+                text: b.text,
+                font: docxFont,
+                size: Math.round(b.size * style.sizeScale * 2),
+                bold: Boolean(b.bold),
+                italics: Boolean(b.italic),
+                underline: b.underline ? {} : undefined,
+                color: theme.textDark,
+              }),
+            ],
+          }),
+        );
+      });
+
+      const doc = new Document({
+        sections: [
+          {
+            properties: {
+              page: {
+                size: { orientation: PageOrientation.PORTRAIT },
+                margin: {
+                  top: marginTwips,
+                  bottom: marginTwips,
+                  left: marginTwips,
+                  right: marginTwips,
+                },
+              },
+            },
+            children: docChildren,
+          },
+        ],
+      });
+      return Packer.toBuffer(doc);
+    } else if (mode === 'document') {
+      docChildren.push(
+        new Paragraph({
+          heading: HeadingLevel.TITLE,
+          spacing: { after: 80 },
+          children: [new TextRun({ text: dataset.title, bold: true, size: 36, color: theme.primaryDark })],
+        }),
+      );
+      if (dataset.subtitle) {
+        docChildren.push(
+          new Paragraph({
+            spacing: { after: 200 },
+            children: [new TextRun({ text: dataset.subtitle, italics: true, size: 20, color: theme.muted })],
+          }),
+        );
+      }
+      getExactSourceText(dataset)
+        .split('\n')
+        .forEach((line) => {
+          docChildren.push(
+            new Paragraph({
+              spacing: { after: line.trim() === '' ? 140 : 80, line: 280 },
+              children: [new TextRun({ text: line, size: 22, color: theme.textDark })],
+            }),
+          );
+        });
+    } else {
+      docChildren.push(
+        new Paragraph({
+          heading: HeadingLevel.TITLE,
+          spacing: { after: 140 },
+          children: [new TextRun({ text: dataset.title, bold: true, size: 36, color: theme.primaryDark })],
+        }),
+      );
+      getNoteBullets(dataset).forEach((pt) => {
+        docChildren.push(
+          new Paragraph({
+            bullet: { level: 0 },
+            spacing: { after: 80, line: 276 },
+            children: [new TextRun({ text: pt, size: 22, color: theme.textDark })],
+          }),
+        );
+      });
+    }
+
+    const doc = new Document({
+      sections: [
+        {
+          properties: { page: { size: { orientation: PageOrientation.PORTRAIT } } },
+          children: docChildren,
+        },
+      ],
+    });
+    return Packer.toBuffer(doc);
+  }
+
   const isLandscape =
     options?.orientation === 'landscape' ||
     (options?.orientation !== 'portrait' && dataset.columns.length >= 6);
@@ -933,7 +1195,35 @@ export async function generatePptx(
     );
   }
 
-  // Slide 3..N: Paginated Data Tables (max 9 rows per slide, max 8 columns visible cleanly)
+  // Slide 3..N: Content slides for text/notes/exact OR paginated tables for table mode
+  const slideMode = resolveExportMode(dataset, options);
+  if (slideMode === 'exact' || slideMode === 'document' || slideMode === 'notes') {
+    const bullets =
+      slideMode === 'notes'
+        ? getNoteBullets(dataset)
+        : getExactSourceText(dataset)
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean);
+    const perSlide = 8;
+    const pages = Math.max(1, Math.ceil(bullets.length / perSlide));
+    for (let p = 0; p < pages; p += 1) {
+      const s = pptx.addSlide();
+      s.background = { color: 'FFFFFF' };
+      s.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 13.33, h: 0.9, fill: { color: theme.primaryDark } });
+      s.addText(
+        `${dataset.title}${pages > 1 ? ` (${p + 1}/${pages})` : ''}`,
+        { x: 0.6, y: 0.18, w: 12, h: 0.5, fontSize: 20, bold: true, color: 'FFFFFF' },
+      );
+      s.addText(
+        bullets.slice(p * perSlide, (p + 1) * perSlide).map((line) => ({
+          text: line,
+          options: { bullet: slideMode === 'notes', breakLine: true },
+        })),
+        { x: 0.75, y: 1.25, w: 11.8, h: 5.6, fontSize: 15, color: theme.textDark, valign: 'top' },
+      );
+    }
+  } else {
   const visibleCols = dataset.columns.slice(0, 8);
   const rowsPerSlide = 9;
   const totalPages = Math.max(1, Math.ceil(dataset.rows.length / rowsPerSlide));
@@ -982,6 +1272,7 @@ export async function generatePptx(
       autoPage: false,
     });
   }
+  }
 
   // Final Slide: Quality & Audit Notes
   if (dataset.dataQualityNotes.length > 0) {
@@ -1016,6 +1307,97 @@ export async function generatePdf(
   options?: ConversionOptions,
 ): Promise<Buffer> {
   const theme = getTheme(options);
+  const mode = resolveExportMode(dataset, options);
+
+  // EXACT / DOCUMENT / NOTES PDF modes render verbatim text or clean bullets (NO forced table!)
+  if (mode === 'exact' || mode === 'document' || mode === 'notes') {
+    return new Promise((resolve, reject) => {
+      const doc = new PDFDocument({
+        size: options?.pageSize === 'a4' ? 'A4' : 'LETTER',
+        layout: 'portrait',
+        margin: 48,
+        bufferPages: true,
+      });
+      const chunks: Buffer[] = [];
+      doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+      const pageW = doc.page.width - 96;
+
+      if (mode === 'exact') {
+        const style = resolveExactStyle(options);
+        const margin = exactMarginPt(style.margin);
+        const exactDoc = new PDFDocument({
+          size: options?.pageSize === 'a4' ? 'A4' : 'LETTER',
+          layout: 'portrait',
+          margin,
+          bufferPages: true,
+        });
+        const exactChunks: Buffer[] = [];
+        exactDoc.on('data', (chunk: Buffer) => exactChunks.push(chunk));
+        exactDoc.on('end', () => resolve(Buffer.concat(exactChunks)));
+        exactDoc.on('error', reject);
+        const exactW = exactDoc.page.width - margin * 2;
+        getResolvedExactBlocks(dataset).forEach((b) => {
+          const pt = b.size * style.sizeScale;
+          exactDoc.fillColor(`#${theme.textDark}`);
+          exactDoc.font(exactPdfFont(style.fontFamily, b.bold, b.italic)).fontSize(pt);
+          const lineGap = Math.max(0, pt * (style.lineSpacing - 1.15));
+          if (b.text.trim() === '') {
+            exactDoc.moveDown(0.5);
+          } else {
+            exactDoc.text(b.text, margin, exactDoc.y, {
+              width: exactW,
+              align: b.align || 'left',
+              underline: Boolean(b.underline),
+              lineGap,
+            });
+            if (b.spaceAfter && b.spaceAfter > 0) {
+              exactDoc.y += b.spaceAfter * 0.85;
+            }
+          }
+        });
+        exactDoc.end();
+        return;
+      } else if (mode === 'document') {
+        doc.rect(48, 40, pageW, 56).fill(`#${theme.primaryDark}`);
+        doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(16).text(dataset.title, 62, 52, { width: pageW - 28 });
+        doc.fillColor('#CBD5E1').font('Helvetica').fontSize(9.5).text(dataset.subtitle || dataset.domainCategory, 62, 74, { width: pageW - 28 });
+        doc.y = 114;
+        doc.x = 48;
+        doc.fillColor(`#${theme.textDark}`).font('Helvetica').fontSize(10.8);
+        getExactSourceText(dataset)
+          .split('\n')
+          .forEach((line) => {
+            if (line.trim() === '') doc.moveDown(0.55);
+            else doc.text(line, 48, doc.y, { width: pageW, lineGap: 3 });
+          });
+      } else {
+        doc.rect(48, 40, pageW, 56).fill(`#${theme.primaryDark}`);
+        doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(16).text(dataset.title, 62, 52, { width: pageW - 28 });
+        doc.fillColor('#CBD5E1').font('Helvetica').fontSize(9.5).text('Key Takeaways & Bullet Notes', 62, 74, { width: pageW - 28 });
+        doc.y = 116;
+        doc.fillColor(`#${theme.textDark}`).font('Helvetica').fontSize(10.5);
+        getNoteBullets(dataset).forEach((pt) => {
+          doc.text(`•  ${pt}`, 52, doc.y, { width: pageW - 8, lineGap: 3 });
+          doc.moveDown(0.35);
+        });
+      }
+
+      const range = doc.bufferedPageRange();
+      for (let i = range.start; i < range.start + range.count; i += 1) {
+        doc.switchToPage(i);
+        doc.fillColor('#64748B').font('Helvetica').fontSize(8).text(
+          `Page ${i + 1} of ${range.count}`,
+          48,
+          doc.page.height - 28,
+          { align: 'right', width: pageW },
+        );
+      }
+      doc.end();
+    });
+  }
+
   const isLandscape =
     options?.orientation === 'landscape' ||
     (options?.orientation !== 'portrait' && dataset.columns.length >= 6);
@@ -1134,18 +1516,22 @@ export function generateCsv(dataset: StructuredDataset): Buffer {
   return Buffer.from('\uFEFF' + csv, 'utf8');
 }
 
-export function generateJson(dataset: StructuredDataset): Buffer {
+export function generateJson(dataset: StructuredDataset, options?: ConversionOptions): Buffer {
+  const mode = resolveExportMode(dataset, options);
   const payload = {
     metadata: {
       title: dataset.title,
       subtitle: dataset.subtitle,
       domainCategory: dataset.domainCategory,
+      contentKind: dataset.contentKind,
+      outputMode: mode,
       sourceFilename: dataset.sourceFilename,
       extractionEngine: dataset.extractionEngine,
       recordCount: dataset.rows.length,
       exportedAt: new Date().toISOString(),
     },
     summary: dataset.summary,
+    extractedText: dataset.rawTextPreview || undefined,
     insights: dataset.insights,
     schema: dataset.columns,
     records: dataset.rows,
@@ -1193,7 +1579,32 @@ export function generateSql(dataset: StructuredDataset, options?: ConversionOpti
   return Buffer.from(`${createStmt}\n${inserts.join('\n')}\n`, 'utf8');
 }
 
-export function generateMarkdown(dataset: StructuredDataset): Buffer {
+export function generateMarkdown(dataset: StructuredDataset, options?: ConversionOptions): Buffer {
+  const mode = resolveExportMode(dataset, options);
+  if (mode === 'exact') {
+    const out = getResolvedExactBlocks(dataset).map((b) => {
+      if (b.text.trim() === '') return '';
+      let t = b.text;
+      if (b.bold && b.italic) t = `***${t}***`;
+      else if (b.bold) t = `**${t}**`;
+      else if (b.italic) t = `*${t}*`;
+      if (b.size >= 18) return `# ${b.text}`;
+      if (b.size >= 14) return `## ${b.text}`;
+      return t;
+    });
+    return Buffer.from(out.join('\n') + '\n', 'utf8');
+  }
+  if (mode === 'document') {
+    const out = [`# ${dataset.title}`, ''];
+    if (dataset.subtitle) out.push(`*${dataset.subtitle}*`, '');
+    out.push(getExactSourceText(dataset), '');
+    return Buffer.from(out.join('\n'), 'utf8');
+  }
+  if (mode === 'notes') {
+    const out = [`# ${dataset.title}`, '', ...getNoteBullets(dataset).map((b) => `- ${b}`), ''];
+    return Buffer.from(out.join('\n'), 'utf8');
+  }
+
   const lines: string[] = [
     `# ${dataset.title}`,
     '',
@@ -1234,6 +1645,56 @@ function escapeHtml(text: string): string {
 
 export function generateHtml(dataset: StructuredDataset, options?: ConversionOptions): Buffer {
   const theme = getTheme(options);
+  const mode = resolveExportMode(dataset, options);
+
+  if (mode === 'exact' || mode === 'document' || mode === 'notes') {
+    const style = resolveExactStyle(options);
+    const padPx = style.margin === 'narrow' ? 24 : style.margin === 'wide' ? 60 : 40;
+    const bodyHtml =
+      mode === 'exact'
+        ? getResolvedExactBlocks(dataset)
+            .map((b) => {
+              if (b.text.trim() === '') return '<div style="height:10px;"></div>';
+              const fs = (b.size * style.sizeScale).toFixed(1);
+              const fw = b.bold ? 700 : 400;
+              const fst = b.italic ? 'italic' : 'normal';
+              const td = b.underline ? 'underline' : 'none';
+              const ta = b.align || 'left';
+              const mb = Math.round(b.spaceAfter ?? 4);
+              return `<div style="font-size:${fs}pt;font-weight:${fw};font-style:${fst};text-decoration:${td};text-align:${ta};margin-bottom:${mb}pt;white-space:pre-wrap;">${escapeHtml(b.text)}</div>`;
+            })
+            .join('\n')
+        : mode === 'notes'
+          ? `<ul>${getNoteBullets(dataset).map((b) => `<li>${escapeHtml(b)}</li>`).join('\n')}</ul>`
+          : `<div class="doc-body">${escapeHtml(getExactSourceText(dataset))}</div>`;
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtml(dataset.title)}</title>
+<style>
+  body { font-family: ${exactCssFont(style.fontFamily)}; background: #f8fafc; color: #0f172a; margin: 0; padding: 28px; line-height: ${style.lineSpacing}; }
+  .sheet { max-width: 820px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: ${padPx}px; box-shadow: 0 4px 24px rgba(15,23,42,0.06); }
+  h1 { margin: 0 0 6px; color: #${theme.primaryDark}; font-size: 24px; }
+  .sub { margin: 0 0 22px; color: #64748b; font-size: 13px; }
+  .doc-body { white-space: pre-wrap; line-height: 1.72; font-size: 15px; color: #0f172a; }
+  ul { line-height: 1.7; font-size: 15px; padding-left: 22px; }
+  li { margin-bottom: 8px; }
+  @media (max-width: 640px) { body { padding: 10px; } .sheet { padding: 22px 18px; } }
+  @media print { body { padding: 0; background: #fff; } .sheet { border: none; box-shadow: none; padding: 0; } }
+</style>
+</head>
+<body>
+  <div class="sheet">
+    ${mode === 'exact' ? '' : `<h1>${escapeHtml(dataset.title)}</h1><p class="sub">${escapeHtml(mode === 'notes' ? 'Bullet Notes & Key Takeaways' : dataset.subtitle || dataset.domainCategory)}</p>`}
+    ${bodyHtml}
+  </div>
+</body>
+</html>`;
+    return Buffer.from(html, 'utf8');
+  }
+
   const headersHtml = dataset.columns
     .map((c) => `<th>${escapeHtml(c.label)}</th>`)
     .join('');
@@ -1340,6 +1801,9 @@ function computeConversionCacheKey(
       title: dataset.title,
       subtitle: dataset.subtitle,
       summary: dataset.summary,
+      rawTextPreview: dataset.rawTextPreview || '',
+      exactBlocks: dataset.exactBlocks || [],
+      contentKind: dataset.contentKind || '',
       columns: dataset.columns,
       rows: dataset.rows,
       insights: dataset.insights,
@@ -1408,7 +1872,7 @@ export async function convertDataset(
       break;
     }
     case 'json': {
-      const buffer = generateJson(dataset);
+      const buffer = generateJson(dataset, options);
       result = {
         buffer,
         mimeType: 'application/json; charset=utf-8',
@@ -1428,7 +1892,7 @@ export async function convertDataset(
       break;
     }
     case 'md': {
-      const buffer = generateMarkdown(dataset);
+      const buffer = generateMarkdown(dataset, options);
       result = {
         buffer,
         mimeType: 'text/markdown; charset=utf-8',
